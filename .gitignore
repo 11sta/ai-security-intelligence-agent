@@ -1,0 +1,94 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# ---- IDE ----
+.idea/
+.vscode/
+*.iml
+
+# ---- 环境与密钥 ----
+.env
+.env.*
+!.env.example
+.env.local
+.env.*.local
+secrets/
+
+# ---- 运行时产物 ----
+# A pipeline evidence, review jobs and database exports are not source code.
+data/raw/
+data/repo/
+data/repository/
+# Managed upstream clones (cvelistV5 and friends) are tens of GB; the quarantine
+# directories written next to them on a failed clone must never be committed either.
+data/repos/
+data/maintenance-archive/
+data/pipeline-review/
+data/pipeline-config/
+data/test-tmp/
+data/local-review*/
+data/handoff/
+data/exports/
+*.dump
+*.tar
+*.tar.gz
+*.credential.xml
+.tmp/
+.tmp_*
+.tools/
+*.log
+logs/
+data/snapshots/*
+!data/snapshots/.gitkeep
+.streamlit/secrets.toml
+docker_images/
+
+# ---- 测试 ----
+.pytest_cache/
+.coverage
+htmlcov/
+.ruff_cache/
+.mypy_cache/
+
+# Original human/candidate review data is local-only, never part of source delivery.
+validation/a_service/docs/*.csv
+validation/a_service/data/
+
+# Local-only compose override with host ports/image tags; never part of source delivery.
+compose.local-test.yml
+
+# ---- pip 构建残留 ----
+pip-*
+wheels_cache/
+
+# ---- 项目文档/过程性文件：不纳入源码交付（仅核心代码+直接相关文件入库） ----
+docs/
+submission/
+README.md
+AGENTS.md
+SPEC.md
+TASKS.md
+PLAN_2W.md
+课题9.md
+A部分方案_01_*.md
+A部分方案_02_*.md
+
+# ---- 过程性评测/审核产物（不纳入源码交付） ----
+data/assets_authorized.csv
+data/golden_qa_reviewed.jsonl
+data/human_quality_review_*.xlsx
+data/human_quality_review_*_result.json
+data/eval_comparison_*.json
+data/evals/
+evals/
+
+# Evidence Guard 离线实验资产（研究用，不入库）
+research/

@@ -1,0 +1,31 @@
+from app.models.core import (
+    AffectedProduct,
+    AIRelevanceAssessment,
+    Document,
+    EventReceipt,
+    FieldAssertion,
+    Identifier,
+    IngestRun,
+    OutboxEvent,
+    RiskMetric,
+    Source,
+    SourceCheckpoint,
+    SourceRecord,
+    Vulnerability,
+)
+
+__all__ = [
+    "AIRelevanceAssessment",
+    "AffectedProduct",
+    "Document",
+    "EventReceipt",
+    "FieldAssertion",
+    "Identifier",
+    "IngestRun",
+    "OutboxEvent",
+    "RiskMetric",
+    "Source",
+    "SourceCheckpoint",
+    "SourceRecord",
+    "Vulnerability",
+]

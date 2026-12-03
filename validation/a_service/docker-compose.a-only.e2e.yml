@@ -1,0 +1,57 @@
+# A-only retained-evidence acceptance. No C services, C shared contract, host
+# ports, scheduler, or outbound network are attached to this stack.
+services:
+  postgres:
+    image: ${A_ONLY_POSTGRES_IMAGE:-postgres:16-alpine}
+    pull_policy: never
+    environment:
+      POSTGRES_DB: ${A_EXPECTED_DATABASE:?set a unique aonly_<8 hex> database}
+      POSTGRES_USER: a_owner
+      POSTGRES_HOST_AUTH_METHOD: trust
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U a_owner -d $$POSTGRES_DB"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - a_only_pg_data:/var/lib/postgresql/data
+    networks:
+      - isolated_a_only
+
+  runner:
+    image: ${A_AONLY_IMAGE:?set the image built from current A sources}
+    pull_policy: never
+    command: ["python", "/app/scripts/smoke_a_retained_checked_pg.py"]
+    environment:
+      A_EXPECTED_DATABASE: ${A_EXPECTED_DATABASE:?required}
+      A_OWNER_DATABASE_URL: postgresql+psycopg://a_owner@postgres:5432/${A_EXPECTED_DATABASE:?required}
+      DATABASE_URL: postgresql+psycopg://a_proc@postgres:5432/${A_EXPECTED_DATABASE:?required}
+      A_RETAINED_BUNDLE: /opt/retained
+      A_RETAINED_BUNDLE_SHA256: ${A_RETAINED_BUNDLE_SHA256:?bind the manifest hash}
+      A_EVIDENCE_OUTPUT: /evidence
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - type: bind
+        source: ${A_RETAINED_BUNDLE_PATH:?mount the verified retained-evidence bundle}
+        target: /opt/retained
+        read_only: true
+      - type: bind
+        source: ${A_EVIDENCE_OUTPUT_PATH:?mount a new evidence output directory}
+        target: /evidence
+    networks:
+      - isolated_a_only
+
+volumes:
+  a_only_pg_data:
+    name: ${A_ONLY_VOLUME_NAME:?use a unique retained volume name}
+
+networks:
+  isolated_a_only:
+    internal: true

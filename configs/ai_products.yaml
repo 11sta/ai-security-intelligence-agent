@@ -1,0 +1,101 @@
+schema_version: "1.0"
+rule_version: "ai-relevance-v1"
+
+# Exact package/PURL/CPE/repository matches may confirm inclusion. Aliases and
+# advisory domains are candidate signals only and must not auto-exclude records.
+products:
+  - id: vllm
+    name: vLLM
+    primary_label: AI-core
+    aliases: [vllm]
+    repositories: [https://github.com/vllm-project/vllm]
+    advisory_domains: [docs.vllm.ai]
+    packages:
+      - ecosystem: PyPI
+        name: vllm
+        purl: pkg:pypi/vllm
+    cpe_prefixes: []
+    mapping_evidence: "Official vLLM repository and PyPI package identity."
+
+  - id: ollama
+    name: Ollama
+    primary_label: AI-core
+    aliases: [ollama]
+    repositories: [https://github.com/ollama/ollama]
+    advisory_domains: [ollama.com]
+    packages: []
+    cpe_prefixes: []
+    mapping_evidence: "Official Ollama repository and product domain."
+
+  - id: triton_inference_server
+    name: NVIDIA Triton Inference Server
+    primary_label: AI-core
+    aliases: [triton inference server, nvidia triton]
+    repositories: [https://github.com/triton-inference-server/server]
+    advisory_domains: [docs.nvidia.com, nvidia.custhelp.com]
+    packages: []
+    cpe_prefixes: []
+    mapping_evidence: "Official NVIDIA Triton Inference Server repository."
+
+  - id: pytorch
+    name: PyTorch
+    primary_label: AI-core
+    aliases: [pytorch, torch]
+    repositories: [https://github.com/pytorch/pytorch]
+    advisory_domains: [pytorch.org]
+    packages:
+      - ecosystem: PyPI
+        name: torch
+        purl: pkg:pypi/torch
+    cpe_prefixes: []
+    mapping_evidence: "Official PyTorch repository and torch package identity."
+
+  - id: tensorflow
+    name: TensorFlow
+    primary_label: AI-core
+    aliases: [tensorflow]
+    repositories: [https://github.com/tensorflow/tensorflow]
+    advisory_domains: [tensorflow.org]
+    packages:
+      - ecosystem: PyPI
+        name: tensorflow
+        purl: pkg:pypi/tensorflow
+    cpe_prefixes: []
+    mapping_evidence: "Official TensorFlow repository and PyPI package identity."
+
+  - id: transformers
+    name: Transformers
+    primary_label: AI-core
+    aliases: [huggingface transformers, transformers]
+    repositories: [https://github.com/huggingface/transformers]
+    advisory_domains: [huggingface.co]
+    packages:
+      - ecosystem: PyPI
+        name: transformers
+        purl: pkg:pypi/transformers
+    cpe_prefixes: []
+    mapping_evidence: "Official Hugging Face Transformers repository and package identity."
+
+  - id: langchain
+    name: LangChain
+    primary_label: AI-Apply
+    aliases: [langchain]
+    repositories: [https://github.com/langchain-ai/langchain]
+    advisory_domains: [python.langchain.com, docs.langchain.com]
+    packages:
+      - ecosystem: PyPI
+        name: langchain
+        purl: pkg:pypi/langchain
+    cpe_prefixes: []
+    mapping_evidence: "Official LangChain repository; classified as application/agent tooling."
+
+  - id: flowise
+    name: Flowise
+    primary_label: AI-Apply
+    aliases: [flowise, flowiseai]
+    repositories: [https://github.com/FlowiseAI/Flowise]
+    advisory_domains: [docs.flowiseai.com]
+    packages: []
+    cpe_prefixes: []
+    mapping_evidence: "Official Flowise repository; classified as AI application orchestration."
+

@@ -1,0 +1,12 @@
+{
+  "schedules": [
+    {"source_id": "hf_community", "interval_seconds": 3600, "enabled": false, "ready": false, "sample_validated": false},
+    {"source_id": "hf_blog", "interval_seconds": 3600, "enabled": false, "ready": false, "sample_validated": false},
+    {"source_id": "arxiv_ai_security", "interval_seconds": 10800, "enabled": false, "ready": false, "sample_validated": false},
+    {"source_id": "ollama_vendor", "interval_seconds": 3600, "enabled": false, "ready": false, "sample_validated": false},
+    {"source_id": "vllm_vendor", "interval_seconds": 3600, "enabled": false, "ready": false, "sample_validated": false},
+    {"source_id": "cisa_kev", "interval_seconds": 1800, "enabled": false, "ready": false, "sample_validated": false},
+    {"source_id": "first_epss", "interval_seconds": 86400, "enabled": false, "ready": false, "sample_validated": false, "epss_ids": []},
+    {"source_id": "cac_genai_2023", "interval_seconds": 86400, "enabled": false, "ready": false, "sample_validated": false}
+  ]
+}

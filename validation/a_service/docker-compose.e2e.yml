@@ -1,0 +1,79 @@
+# Standalone, never merged with the business stack. Secrets are ephemeral env input.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${A_E2E_DATABASE:?test database required}
+      POSTGRES_USER: e2e
+      POSTGRES_PASSWORD: ${A_E2E_PASSWORD:?ephemeral password required}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U e2e -d $$POSTGRES_DB"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    volumes:
+      - redis_data:/data
+  api:
+    image: ${A_E2E_IMAGE:-ai-sec-intel-api:latest}
+    environment: &test_environment
+      DATABASE_URL: postgresql+psycopg://e2e:${A_E2E_PASSWORD:?}@postgres:5432/${A_E2E_DATABASE:?}
+      REDIS_URL: redis://redis:6379/0
+      ENVIRONMENT: test
+      ALLOW_ANONYMOUS_API: "false"
+      SERVICE_API_KEY: ${A_E2E_API_KEY:?ephemeral API key required}
+      RAW_STORE_ROOT: data/raw
+      REPO_ROOT: data/repos
+    command: >-
+      sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # No host port and no Beat: cannot leak fixtures or launch upstream schedules.
+    volumes:
+      - raw_data:/app/data/raw:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 2s
+      timeout: 4s
+      retries: 15
+  worker:
+    image: ${A_E2E_IMAGE:-ai-sec-intel-api:latest}
+    environment: *test_environment
+    command: celery -A app.tasks.celery_app worker --loglevel=INFO --concurrency=2
+    depends_on:
+      api:
+        condition: service_healthy
+    volumes:
+      - raw_data:/app/data/raw
+      - repo_data:/app/data/repos
+      - review_data:/app/data/pipeline-review
+      # Pinned source only; no C app, secrets, database data or indexer mounted.
+      - ${A_E2E_C_SHARED:?verified C shared directory required}:/opt/c-contract/shared:ro
+      # Read-only real captured evidence for the controlled delivery runner E2E.
+      - ${A_E2E_REAL_ARTIFACT_DIR:-./data/pipeline-review/results}:/opt/real-evidence:ro
+volumes:
+  postgres_data:
+  redis_data:
+  raw_data:
+  repo_data:
+  review_data:
+# Pinned test-only subnet: the run must not depend on the host's predefined
+# address pools, which earlier retained stacks exhausted. The caller generates
+# a unique subnet per stack and passes it in; there is no default fallback.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${A_E2E_SUBNET:?unique test subnet required}

@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+.venv311/
+venv/
+env/
+
+# Environment & secrets
+.env
+.env.*
+
+# Version control
+.git/
+.gitignore
+
+# Docker
+Dockerfile
+docker-compose.yml
+.dockerignore
+
+# Project data & artifacts
+data/
+*.log
+*.pdf
+
+# IDE / editor
+.idea/
+.vscode/
+.workbuddy/

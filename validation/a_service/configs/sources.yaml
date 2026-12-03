@@ -1,0 +1,266 @@
+schema_version: "1.0"
+
+# A source is enabled only after an adapter exists and a live sample is contract-tested.
+# Redistributed records are useful enrichment but never count as independent evidence.
+#
+# auth 取值规范（凭证边界，硬约束）：
+#   none             —— 匿名拉取公开源，无需任何凭证（如 cve_project 的公开 Git、OSV、CISA KEV）。
+#   optional_api_key —— 匿名可用但受更严速率限制，提供 key 可提额（如 NVD、GitHub advisories）。
+#   required_api_key —— 必须提供 key 才能访问，缺失则跳过该源并告警，不得硬编码兜底。
+# 凭证一律注入环境变量 / 密钥管理（如 CVE 采集的 *_API_KEY、NVD_API_KEY），
+# 严禁写进本文件、.env 提交、或任何进入 git 的文件。公开源的 clone/fetch 不涉及凭证。
+sources:
+  - code: cve_project
+    name: CVE List V5
+    provider: CVE Program
+    category: vulnerability_database
+    evidence_role: identity_primary
+    evidence_independence: original
+    adapter: cve_git
+    adapter_options:
+      bootstrap_mode: recent_years
+      bootstrap_years: 1
+    protocol: git
+    endpoint: https://github.com/CVEProject/cvelistV5.git
+    enabled: false
+    verification_status: sample_validated
+    implementation_status: ready
+    content_types: [cve_record]
+    interval_seconds: 900
+    priority: 100
+    incremental_mode: git_commit
+    checkpoint_fields: [commit_sha]
+    auth: none
+    rate_limit: {max_requests_per_minute: 4, max_concurrency: 1}
+    license_or_terms: "CVE Program Terms of Use"
+    owner: A
+    failure_policy: retry
+    notes: "Live Git/parse sample validated 2026-10-08 (69159 current-year paths). Activation paused until bounded resumable bootstrap and capacity are verified; preserve all CVE JSON containers."
+
+  - code: github_advisory
+    name: GitHub Global Security Advisories
+    provider: GitHub
+    category: oss_advisory
+    evidence_role: identity_primary
+    evidence_independence: original
+    adapter: github_advisory_api
+    protocol: https_api
+    endpoint: https://api.github.com/advisories
+    enabled: false
+    verification_status: documentation_verified
+    implementation_status: planned
+    content_types: [ghsa, package_vulnerability]
+    interval_seconds: 900
+    priority: 100
+    incremental_mode: modified_window
+    checkpoint_fields: [last_modified_time, last_item_id]
+    overlap_seconds: 600
+    auth: optional_api_key
+    # Unauthenticated GitHub REST is capped at 60 requests/hour (= 1 req/min); an
+    # installation token raises it to 5000/hour. The limiter must stay safe with no
+    # token, so this is pinned to the anonymous ceiling. Raise it only together with
+    # a provisioned token, otherwise the source self-throttles into persistent 403s.
+    rate_limit: {max_requests_per_minute: 1, max_concurrency: 1}
+    license_or_terms: "GitHub API Terms of Service"
+    owner: A
+    failure_policy: retry
+    notes: "Persist reviewed, unreviewed and malware advisory types separately. Anonymous cap 60 req/h; with token 5000 req/h."
+
+  - code: osv_ai_packages
+    name: OSV targeted AI package lookup
+    provider: Open Source Vulnerabilities
+    category: oss_advisory
+    evidence_role: package_enrichment
+    evidence_independence: redistributed
+    overlaps_with: [cve_project, github_advisory]
+    adapter: osv_asset_query
+    protocol: https_api
+    endpoint: https://api.osv.dev/v1/querybatch
+    enabled: false
+    verification_status: documentation_verified
+    implementation_status: planned
+    content_types: [package_vulnerability, version_range, alias]
+    interval_seconds: 3600
+    priority: 75
+    incremental_mode: asset_query
+    checkpoint_fields: [asset_registry_version, completed_at]
+    auth: none
+    rate_limit: {max_requests_per_minute: 30, max_concurrency: 2}
+    license_or_terms: "OSV API terms and source licenses"
+    owner: A
+    failure_policy: retry
+    notes: "Only queries configured AI assets; aliases enrich entities and do not independently confirm a fact."
+
+  - code: nvd
+    name: National Vulnerability Database
+    provider: NIST
+    category: vulnerability_analysis
+    evidence_role: analysis_enrichment
+    evidence_independence: original
+    adapter: nvd_api_v2
+    protocol: https_api
+    endpoint: https://services.nvd.nist.gov/rest/json/cves/2.0
+    enabled: false
+    verification_status: sample_validated
+    implementation_status: ready
+    adapter_options: {bootstrap_hours: 24, results_per_page: 2000, max_pages: 20}
+    content_types: [cvss, cwe, cpe, reference]
+    interval_seconds: 7200
+    priority: 90
+    incremental_mode: modified_window
+    checkpoint_fields: [last_modified_time, start_index]
+    overlap_seconds: 600
+    auth: optional_api_key
+    rate_limit: {max_requests_per_minute: 5, max_concurrency: 1}
+    license_or_terms: "NVD API and data usage terms"
+    owner: A
+    failure_policy: retry
+    notes: "Live sample validated 2026-10-08. Retained-cursor run completed: 11464 records in 478.324s; CLI 45s timeout was not collector failure. Disabled pending new serialized-writer cadence/capacity acceptance, not because that run failed. Supplemental analysis, not canonical identity."
+
+  - code: cisa_kev
+    name: CISA Known Exploited Vulnerabilities Catalog
+    provider: CISA
+    category: exploitation_intelligence
+    evidence_role: exploitation_enrichment
+    evidence_independence: original
+    adapter: cisa_kev_json
+    protocol: https_file
+    endpoint: https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
+    enabled: true
+    verification_status: sample_validated
+    implementation_status: ready
+    content_types: [known_exploited, remediation_deadline]
+    interval_seconds: 1800
+    priority: 95
+    incremental_mode: catalog_etag
+    checkpoint_fields: [etag, last_modified, catalog_version]
+    auth: none
+    rate_limit: {max_requests_per_minute: 4, max_concurrency: 1}
+    license_or_terms: "CISA KEV Catalog license and use guidance"
+    owner: A
+    failure_policy: retry
+    notes: "Live parse and content-hash no-op validated 2026-10-08 (catalog 2026.10.04, 1734 entries). Absence means not listed by CISA, never 'not exploited'."
+
+  - code: first_epss
+    name: FIRST EPSS daily scores
+    provider: FIRST / Empirical Security
+    category: risk_enrichment
+    evidence_role: risk_enrichment
+    evidence_independence: original
+    adapter: epss_daily_csv
+    protocol: https_file
+    endpoint: https://epss.empiricalsecurity.com/epss_scores-current.csv.gz
+    enabled: false
+    verification_status: documentation_verified
+    implementation_status: planned
+    content_types: [exploit_probability]
+    interval_seconds: 86400
+    priority: 70
+    incremental_mode: daily_snapshot
+    checkpoint_fields: [score_date, content_hash, model_version]
+    auth: none
+    rate_limit: {max_requests_per_minute: 2, max_concurrency: 1}
+    license_or_terms: "FIRST EPSS data usage terms"
+    owner: A
+    failure_policy: retry
+    notes: "Bulk CSV only; join against local AI-CVE set rather than per-CVE bulk API calls."
+
+  - code: arxiv_ai_security
+    name: arXiv AI security discovery
+    provider: arXiv
+    category: academic
+    evidence_role: document_discovery
+    evidence_independence: original
+    adapter: arxiv_atom
+    adapter_options:
+      query: 'ti:"indirect prompt injection" AND cat:cs.CR'
+      max_results: 100
+    protocol: atom
+    endpoint: https://export.arxiv.org/api/query
+    enabled: false
+    verification_status: sample_validated
+    implementation_status: ready
+    content_types: [paper]
+    interval_seconds: 10800
+    priority: 50
+    incremental_mode: atom_query
+    checkpoint_fields: [snapshot_sha256]
+    auth: none
+    rate_limit: {max_requests_per_minute: 2, max_concurrency: 1}
+    license_or_terms: "arXiv API Terms of Use"
+    owner: A
+    failure_policy: manual_review
+    notes: "2026-10-09 one-shot live sample: 64 metadata/abstract documents, raw SHA256 6e33c6469d282f03417061872c8bcb68c8f5b1a092ad920ff3fb450e77b4a9e1. Complete narrow topic snapshot, including revisions; abstract is not PDF full text. No paging/absence-withdrawal claim. Disabled pending PG/current-image and live capacity acceptance. B handles PDF analysis; existing C handles indexing."
+
+  - code: avid
+    name: AI Vulnerability Database
+    provider: AVID
+    category: ai_security_community
+    evidence_role: document_discovery
+    evidence_independence: redistributed
+    overlaps_with: [cve_project, github_advisory, osv_ai_packages]
+    adapter: avid_adapter
+    protocol: https_api
+    endpoint: https://avidml.org/
+    enabled: false
+    verification_status: candidate
+    implementation_status: planned
+    content_types: [ai_risk_case]
+    interval_seconds: 21600
+    priority: 40
+    incremental_mode: manual
+    checkpoint_fields: [manual_review_date]
+    auth: none
+    rate_limit: {max_requests_per_minute: 1, max_concurrency: 1}
+    license_or_terms: "Verify API availability and license before activation"
+    owner: A
+    failure_policy: manual_review
+    notes: "Candidate only: not counted as supported until interface and sample are validated."
+
+  - code: vendor_psirt
+    name: AI vendor security advisories
+    provider: Selected AI product vendors
+    category: vendor_advisory
+    evidence_role: vendor_primary
+    evidence_independence: original
+    adapter: vendor_adapter
+    protocol: https_api
+    endpoint: https://example.invalid/vendor-security-advisories
+    enabled: false
+    verification_status: candidate
+    implementation_status: planned
+    content_types: [vendor_advisory]
+    interval_seconds: 3600
+    priority: 80
+    incremental_mode: manual
+    checkpoint_fields: [manual_review_date]
+    auth: none
+    rate_limit: {max_requests_per_minute: 1, max_concurrency: 1}
+    license_or_terms: "Select each vendor only after public interface, sample and terms are verified"
+    owner: A
+    failure_policy: manual_review
+    notes: "Template role, deliberately disabled; it is not a claimed integration."
+
+  - code: policy_standard
+    name: AI security policy and standards watchlist
+    provider: Selected official publishers
+    category: policy_standard
+    evidence_role: document_discovery
+    evidence_independence: original
+    adapter: official_publication_adapter
+    protocol: https_api
+    endpoint: https://example.invalid/official-ai-security-publications
+    enabled: false
+    verification_status: candidate
+    implementation_status: planned
+    content_types: [policy, standard]
+    interval_seconds: 21600
+    priority: 30
+    incremental_mode: manual
+    checkpoint_fields: [manual_review_date]
+    auth: none
+    rate_limit: {max_requests_per_minute: 1, max_concurrency: 1}
+    license_or_terms: "Select official publication feeds only after validation"
+    owner: A
+    failure_policy: manual_review
+    notes: "Template role, deliberately disabled; it is not a claimed integration."

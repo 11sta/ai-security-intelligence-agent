@@ -1,0 +1,161 @@
+# docker-compose.yml — 标准部署编排
+#
+#   postgres  数据面
+#   qdrant    向量库
+#   api       FastAPI + LangGraph           :8000
+#   web       Streamlit                     :8501
+#   pipeline  采集 + 离线富化（独立容器）  —
+#
+# 用法：
+#   docker compose up -d postgres qdrant      # 只起依赖，本地跑 api/web（推荐开发方式）
+#   docker compose up -d                      # 全起
+#   docker compose logs -f api
+#   docker compose logs -f pipeline           # 采集日志
+#
+# 生产级 19 服务版本保留在 deploy/docker-compose.full.yml
+
+name: ai-sec-intel
+
+x-common-env: &common-env
+  TZ: ${TZ:-Asia/Shanghai}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-aisi}:${POSTGRES_PASSWORD:-aisi}@postgres:5432/${POSTGRES_DB:-aisi}
+  QDRANT_URL: http://qdrant:6333
+  QDRANT_COLLECTION: ${QDRANT_COLLECTION:-intel_knowledge}
+  LLM_PROVIDERS: ${LLM_PROVIDERS:-deepseek,ollama}
+  DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+  DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com/v1}
+  DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
+  DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+  DASHSCOPE_BASE_URL: ${DASHSCOPE_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+  DASHSCOPE_MODEL: ${DASHSCOPE_MODEL:-qwen-plus}
+  ZHIPU_API_KEY: ${ZHIPU_API_KEY:-}
+  ZHIPU_BASE_URL: ${ZHIPU_BASE_URL:-https://open.bigmodel.cn/api/paas/v4}
+  ZHIPU_MODEL: ${ZHIPU_MODEL:-glm-4-plus}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+  OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+  LLM_CRITIC_PROVIDER: ${LLM_CRITIC_PROVIDER:-}
+  LLM_CRITIC_MODEL: ${LLM_CRITIC_MODEL:-}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
+  OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b-instruct}
+  EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-none}
+  EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+  EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3}
+  EMBEDDING_DIM: ${EMBEDDING_DIM:-1024}
+  EMBEDDING_OLLAMA_URL: ${EMBEDDING_OLLAMA_URL:-http://host.docker.internal:11434}
+  RERANK_BACKEND: ${RERANK_BACKEND:-llm}
+  RERANK_BASE_URL: ${RERANK_BASE_URL:-}
+  RERANK_API_KEY: ${RERANK_API_KEY:-}
+  RERANK_MODEL: ${RERANK_MODEL:-BAAI/bge-reranker-v2-m3}
+  INDEXER_INTERVAL_SECONDS: ${INDEXER_INTERVAL_SECONDS:-60}
+  INDEXER_BATCH_SIZE: ${INDEXER_BATCH_SIZE:-20}
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aisi}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aisi}
+      POSTGRES_DB: ${POSTGRES_DB:-aisi}
+      TZ: ${TZ:-Asia/Shanghai}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aisi} -d ${POSTGRES_DB:-aisi}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    command:
+      - postgres
+      - -c
+      - max_connections=200
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - log_min_duration_statement=1000
+
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    restart: unless-stopped
+    environment:
+      QDRANT__LOG_LEVEL: INFO
+    ports:
+      - "${QDRANT_HTTP_PORT:-6333}:6333"
+      - "${QDRANT_GRPC_PORT:-6334}:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: aisi-api:dev
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      - ./data:/srv/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz',timeout=3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  web:
+    image: aisi-api:dev
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+      API_BASE_URL: http://api:8000
+    ports:
+      - "${WEB_PORT:-8501}:8501"
+    depends_on:
+      - api
+    command:
+      - streamlit
+      - run
+      - web/streamlit_app.py
+      - --server.port=8501
+      - --server.address=0.0.0.0
+      - --server.headless=true
+      - --browser.gatherUsageStats=false
+
+  # ── 采集 + 离线富化：独立容器，改它不影响 api ──────────────────────
+  pipeline:
+    image: aisi-api:dev
+    profiles: ["pipeline-manual"]
+    restart: "no"
+    environment:
+      <<: *common-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["python", "-m", "pipeline.worker", "--check"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  pg_data:
+  qdrant_data:

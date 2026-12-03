@@ -1,0 +1,145 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-sec-intel"
+version = "0.1.0"
+description = "智能体驱动的 AI 安全知识情报系统"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "asyncpg>=0.30",
+    "greenlet>=3.1",
+    "httpx>=0.27",
+    "qdrant-client>=1.12",
+    "apscheduler>=3.10",
+    "loguru>=0.7",
+    "langgraph>=0.2.60",
+    "langchain-core>=0.3.28",
+    "streamlit>=1.40",
+    "pandas>=2.2",
+    # A pipeline: XML safety, product registry, and the existing local state driver.
+    "defusedxml>=0.7.1,<1",
+    "pyyaml>=6.0,<7",
+    "psycopg[binary]>=3.2,<4",
+    "pypdf==6.21.1",
+]
+
+[project.optional-dependencies]
+# 本地跑 bge-m3 时安装：pip install -e ".[local-embed]"
+local-embed = ["sentence-transformers>=3.3"]
+dev = ["pytest>=8.3", "pytest-asyncio>=0.24", "ruff>=0.8", "types-PyYAML>=6.0,<7", "mypy>=1.11,<2", "bandit>=1.7,<2"]
+
+[tool.setuptools]
+packages = [
+    "shared",
+    "app", "app.api", "app.graph", "app.graph.nodes",
+    "app.rag", "app.repo", "app.tools",
+    "web", "pipeline",
+    "pipeline.aisec", "pipeline.enrich", "pipeline.neutral", "pipeline.parsers",
+    "pipeline.evaluation",
+    "pipeline.persistence", "pipeline.relevance", "pipeline.sources",
+    "pipeline.sources.legacy",
+]
+
+[tool.setuptools.package-data]
+pipeline = ["*.example.json"]
+
+[tool.setuptools.data-files]
+configs = ["configs/ai_products.yaml"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B"]
+ignore = ["B008", "E501"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.mypy]
+python_version = "3.12"
+plugins = ["pydantic.mypy"]
+warn_unused_configs = true
+warn_redundant_casts = true
+show_error_codes = true
+
+# Preserve the existing A gate for the untyped XML safety dependency.
+[[tool.mypy.overrides]]
+module = ["defusedxml.*"]
+ignore_missing_imports = true
+
+# Same A data-plane strictness as the original engineering gate.
+[[tool.mypy.overrides]]
+module = [
+    "pipeline.evaluation.*",
+    "pipeline.neutral.*",
+    "pipeline.enrich.cvss3",
+    "pipeline.enrich.cvss4",
+    "pipeline.enrich.cvss4_data",
+    "pipeline.enrich.cvss2",
+    "pipeline.enrich.epss",
+    "pipeline.enrich.resolver",
+    "pipeline.enrich.increment",
+    "pipeline.enrich.fixes",
+    "pipeline.enrich.reparse",
+    "pipeline.enrich.versions",
+    "pipeline.enrich.asset_match",
+    "pipeline.asset_assessment_cli",
+    "pipeline.enrich.cwe",
+    "pipeline.enrich.cpe",
+    "pipeline.enrich.kev_check",
+    "pipeline.enrich.source_document",
+    "pipeline.enrich.selection",
+    "pipeline.cve_selection",
+    "pipeline.enrich.github_patch",
+    "pipeline.enrich.nvidia_patch",
+    "pipeline.kev_check_delivery",
+    "pipeline.handover",
+    "pipeline.adoption",
+    "pipeline.delivery",
+    "pipeline.quality",
+    "pipeline.provenance_correction",
+    "pipeline.index_recovery",
+    "pipeline.quality_cli",
+    "pipeline.cve_delivery",
+    "pipeline.cycle",
+    "pipeline.processing_scheduler",
+    "pipeline.processing_runtime",
+    "pipeline.cycle_review",
+    "pipeline.cycle_review_cli",
+    "pipeline.cycle_recovery",
+    "pipeline.cycle_recovery_cli",
+    "pipeline.c_delivery_cli",
+    "pipeline.monitoring",
+    "pipeline.monitoring_cli",
+    "pipeline.monitoring_alerts",
+    "pipeline.alert_log",
+    "pipeline.alert_log_cli",
+    "pipeline.quarantine_review",
+    "pipeline.quarantine_review_cli",
+    "pipeline.quarantine_execution",
+    "pipeline.quarantine_execution_cli",
+    "pipeline.parsers.*",
+    "pipeline.persistence.*",
+    "pipeline.relevance.*",
+    "pipeline.sources.legacy.*",
+    "pipeline.sources.standard_pdf",
+    "pipeline.sources.pdf_worker",
+]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+warn_return_any = true
+warn_unused_ignores = true
+no_implicit_optional = true
+strict_equality = true
+extra_checks = true

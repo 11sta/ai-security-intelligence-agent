@@ -1,0 +1,14 @@
+ARG C_ACCEPTANCE_BASE
+FROM ${C_ACCEPTANCE_BASE}
+USER root
+COPY pyproject.toml /opt/acceptance-project.toml
+RUN python -c "import tomllib; from pathlib import Path; a=tomllib.loads(Path('/srv/pyproject.toml').read_text()); b=tomllib.loads(Path('/opt/acceptance-project.toml').read_text()); assert a['project']==b['project']; assert a['build-system']==b['build-system']"
+WORKDIR /tmp
+ENV PYTHONPATH="" PYTHONIOENCODING=utf-8
+# Fixed paths only, inside the disposable image; no host or business volume.
+RUN python -I -m pip uninstall -y ai-sec-intel \
+    && python -c "import shutil; from pathlib import Path; root=Path('/srv'); assert str(root)=='/srv'; names=('app','shared','pipeline','web','scripts','configs','data','build','ai_sec_intel.egg-info'); [shutil.rmtree(root/n) for n in names if (root/n).is_dir()]; assert not (root/'.env').exists()"
+COPY wheels /opt/wheels
+RUN python -I -m pip install --no-index --no-deps --force-reinstall /opt/wheels/*.whl && python -I -m pip check
+COPY probe.py source-manifest.json check_index_window.py /opt/acceptance/
+CMD ["python", "-I", "/opt/acceptance/probe.py"]

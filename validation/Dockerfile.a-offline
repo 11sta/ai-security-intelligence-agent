@@ -1,0 +1,24 @@
+# A regression image only, not a C production deployment.
+# Caller verifies the exact existing base ID and supplies it explicitly.
+ARG A_ACCEPTANCE_BASE
+FROM ${A_ACCEPTANCE_BASE}
+
+USER root
+COPY pyproject.toml /tmp/current-a-manifest.toml
+# A cached image may supply dependencies only when declarations are identical.
+# Changes to Ruff/docs do not authorize dependency drift or an online install.
+RUN python -c "import tomllib; from pathlib import Path; old=tomllib.loads(Path('/app/pyproject.toml').read_text()); new=tomllib.loads(Path('/tmp/current-a-manifest.toml').read_text()); assert old['project']==new['project']; assert old['build-system']==new['build-system']; print('dependency declarations unchanged')"
+
+# Remove the old installed project and its source before copying current code.
+# Fixed paths are inside this disposable image; host files/volumes are not mounted.
+RUN python -m pip uninstall -y ai-security-intelligence \
+    && python -c "from pathlib import Path; import shutil; root=Path('/app'); names=('app','pipeline','scripts','tests','migrations','configs','docs','build','ai_security_intelligence.egg-info'); [shutil.rmtree(root/name) for name in names if (root/name).exists()]"
+
+WORKDIR /app
+COPY . .
+RUN python -m pip install --disable-pip-version-check --no-index --no-deps --no-build-isolation . \
+    && python -m pip check \
+    && mkdir -p /app/data/raw /app/data/repos /app/data/pipeline-review \
+    && chown -R app:app /app
+USER app
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

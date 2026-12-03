@@ -1,0 +1,27 @@
+# 统一 LF：所有文本文件在仓库内以 LF 存储，并强制 checkout 为 LF，
+# 覆盖 Windows 上 core.autocrlf=true 造成的 CRLF 工作区漂移。
+* text=auto
+
+# 代码 / 配置 / 文档显式 LF
+*.py text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.toml text eol=lf
+*.sh text eol=lf
+*.txt text eol=lf
+*.json text eol=lf
+*.cfg text eol=lf
+*.ini text eol=lf
+*.js text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.jsx text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.ps1 text eol=lf
+*.example text eol=lf
+
+# Historical release fingerprints bind bytes, including original line endings.
+# Do not convert these immutable code fixtures on Windows or Linux checkout.
+validation/c_baseline/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

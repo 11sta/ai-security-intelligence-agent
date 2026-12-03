@@ -1,0 +1,3 @@
+cve_id,candidate_label,human_label,ai_suggested_label,note,description,cpe_vendor,cpe_product,cvss,cwe,field_issues(missing/conflict/wrong/无)
+CVE-2099-00001,,,,SYNTHETIC_SCHEMA_ONLY,,,,,,
+CVE-2099-00002,,,,SYNTHETIC_SCHEMA_ONLY,,,,,,

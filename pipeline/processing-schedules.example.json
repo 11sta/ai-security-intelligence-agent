@@ -1,0 +1,14 @@
+{
+  "schedules": [
+    {
+      "source_code": "cisa_kev",
+      "database": "replace_with_selected_local_database",
+      "role": "replace_with_restricted_a_role",
+      "raw_root": "data/raw/pipeline-processing",
+      "repo_root": "data/repo/pipeline-processing",
+      "interval_seconds": 1800,
+      "timeout_seconds": 180,
+      "enabled": false
+    }
+  ]
+}

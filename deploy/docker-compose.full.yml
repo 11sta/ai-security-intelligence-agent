@@ -1,0 +1,571 @@
+# docker-compose.yml — 智能体驱动的 AI 安全知识情报系统
+# 用法：
+#   docker compose up -d                                  # 核心：pg + redis + qdrant + es + api + agent + worker + beat
+#   docker compose --profile graph up -d                  # 追加 Neo4j
+#   docker compose --profile local-llm up -d              # 追加 Ollama（本地 Qwen2.5 + bge-m3）
+#   docker compose --profile rerank up -d                 # 追加 TEI 承载 bge-m3 / bge-reranker-v2-m3
+#   docker compose --profile observability up -d          # 追加 Prometheus + Grafana
+#   docker compose --profile dev up -d                    # 追加 web(Streamlit) + flower + minio
+#   docker compose --profile full up -d                   # 全部
+# 注意：所有 *_FILE 密钥走 docker secret 或 .env；本文件只读取环境变量，不硬编码任何密钥。
+
+name: ai-sec-intel
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+x-env-common: &env-common
+  TZ: ${TZ:-Asia/Shanghai}
+  ENV: ${ENV:-local}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  LOG_FORMAT: ${LOG_FORMAT:-json}
+
+x-env-datastores: &env-datastores
+  POSTGRES_DSN: postgresql+asyncpg://${POSTGRES_USER:-aisi}:${POSTGRES_PASSWORD:-aisi_dev_pw}@postgres:5432/${POSTGRES_DB:-aisi}
+  CHECKPOINT_DSN: postgresql://${POSTGRES_USER:-aisi}:${POSTGRES_PASSWORD:-aisi_dev_pw}@postgres:5432/${POSTGRES_DB:-aisi}?options=-csearch_path%3Dlanggraph,public
+  REDIS_URL: redis://:${REDIS_PASSWORD:-aisi_redis_pw}@redis:6379/0
+  CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:-aisi_redis_pw}@redis:6379/1
+  CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:-aisi_redis_pw}@redis:6379/2
+  QDRANT_URL: http://qdrant:6333
+  QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+  QDRANT_ALIAS: intel_chunks_current
+  ES_URL: http://elasticsearch:9200
+  ES_USERNAME: ${ES_USERNAME:-elastic}
+  ES_PASSWORD: ${ES_PASSWORD:-aisi_es_pw}
+  ES_ANALYZER: ${ES_ANALYZER:-smartcn}
+  NEO4J_URI: bolt://neo4j:7687
+  NEO4J_USER: neo4j
+  NEO4J_PASSWORD: ${NEO4J_PASSWORD:-aisi_neo4j_pw}
+
+x-env-models: &env-models
+  LLM_PRIMARY_PROVIDER: ${LLM_PRIMARY_PROVIDER:-deepseek}
+  LLM_PRIMARY_MODEL: ${LLM_PRIMARY_MODEL:-deepseek-chat}
+  LLM_CRITIC_MODEL: ${LLM_CRITIC_MODEL:-deepseek-reasoner}
+  LLM_CHEAP_MODEL: ${LLM_CHEAP_MODEL:-qwen2.5-7b-instruct}
+  LLM_FALLBACK_CHAIN: ${LLM_FALLBACK_CHAIN:-deepseek,qwen,glm,openai,ollama}
+  DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+  DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+  ZHIPU_API_KEY: ${ZHIPU_API_KEY:-}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3}
+  EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-tei}          # tei | remote | local
+  EMBEDDING_URL: ${EMBEDDING_URL:-http://tei-embed:80}
+  EMBEDDING_DIM: "1024"
+  RERANKER_MODEL: ${RERANKER_MODEL:-bge-reranker-v2-m3}
+  RERANKER_URL: ${RERANKER_URL:-http://tei-rerank:80}
+  RERANKER_ENABLED: ${RERANKER_ENABLED:-true}
+  RERANKER_TIMEOUT_MS: "2000"
+
+x-env-agent: &env-agent
+  AGENT_INTERNAL_TOKEN: ${AGENT_INTERNAL_TOKEN:-dev_internal_token_change_me}
+  AGENT_MAX_STEPS: "12"
+  AGENT_MAX_REVISE: "2"
+  AGENT_MAX_ITERATIONS: "40"
+  AGENT_TIMEOUT_SECONDS: "120"
+  AGENT_CHECKPOINT_RETENTION_DAYS: "90"
+  AGENT_DEBUG: ${AGENT_DEBUG:-false}
+  GRAPH_ENABLED: ${GRAPH_ENABLED:-false}
+  PROMETHEUS_MULTIPROC_DIR: /tmp/prom
+
+services:
+
+  # ─────────────────────────── 数据面 ───────────────────────────
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aisi}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aisi_dev_pw}
+      POSTGRES_DB: ${POSTGRES_DB:-aisi}
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./deploy/postgres/init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro
+    ports: ["${POSTGRES_PORT:-5432}:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aisi} -d ${POSTGRES_DB:-aisi}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    command:
+      - postgres
+      - -c
+      - max_connections=300
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - work_mem=16MB
+      - -c
+      - maintenance_work_mem=256MB
+      - -c
+      - effective_cache_size=1536MB
+      - -c
+      - random_page_cost=1.1                # SSD
+      - -c
+      - log_min_duration_statement=1000     # 慢查询
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+    logging: *default-logging
+    networks: [aisi-net]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:-aisi_redis_pw}
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - 1gb
+      - --maxmemory-policy
+      - allkeys-lru
+      - --save
+      - "900 1"
+    volumes:
+      - redis_data:/data
+    ports: ["${REDIS_PORT:-6379}:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-aisi_redis_pw}", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    logging: *default-logging
+    networks: [aisi-net]
+
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    restart: unless-stopped
+    environment:
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:-}
+      QDRANT__SERVICE__ENABLE_TLS: "false"
+      QDRANT__STORAGE__SNAPSHOTS_PATH: /qdrant/snapshots
+      QDRANT__LOG_LEVEL: INFO
+    volumes:
+      - qdrant_data:/qdrant/storage
+      - qdrant_snapshots:/qdrant/snapshots
+      - ./deploy/qdrant/config.yaml:/qdrant/config/production.yaml:ro
+    ports: ["${QDRANT_HTTP_PORT:-6333}:6333", "${QDRANT_GRPC_PORT:-6334}:6334"]
+    healthcheck:
+      # /readyz 在集合初始化前也会返回 200；用 /healthz 判断进程 + /readyz 判断可服务
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    logging: *default-logging
+    networks: [aisi-net]
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.0
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "false"
+      ELASTIC_PASSWORD: ${ES_PASSWORD:-aisi_es_pw}
+      ES_JAVA_OPTS: ${ES_JAVA_OPTS:--Xms1g -Xmx1g}
+      bootstrap.memory_lock: "true"
+      # 中文分词插件（Elasticsearch 用 analysis-smartcn；OpenSearch 换成 analysis-ik）
+      # 若使用自定义镜像，见 deploy/elasticsearch/Dockerfile
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    ports: ["${ES_PORT:-9200}:9200"]
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65536, hard: 65536 }
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs -u elastic:${ES_PASSWORD:-aisi_es_pw} http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 15
+      start_period: 60s
+    logging: *default-logging
+    networks: [aisi-net]
+
+  neo4j:
+    image: neo4j:5.26-community
+    profiles: ["graph", "full"]
+    restart: unless-stopped
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-aisi_neo4j_pw}
+      NEO4J_server_memory_heap_initial__size: 1G
+      NEO4J_server_memory_heap_max__size: 1G
+      NEO4J_server_memory_pagecache_size: 512M
+      NEO4J_PLUGINS: '["apoc"]'
+      NEO4J_dbms_security_procedures_unrestricted: apoc.*
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+    ports: ["${NEO4J_HTTP_PORT:-7474}:7474", "${NEO4J_BOLT_PORT:-7687}:7687"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:7474 >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 15
+      start_period: 40s
+    logging: *default-logging
+    networks: [aisi-net]
+
+  # ─────────────────── 模型服务（可选 profile） ───────────────────
+
+  ollama:
+    image: ollama/ollama:0.5.4
+    profiles: ["local-llm", "full"]
+    restart: unless-stopped
+    volumes:
+      - ollama_data:/root/.ollama
+    ports: ["${OLLAMA_PORT:-11434}:11434"]
+    environment:
+      OLLAMA_KEEP_ALIVE: 30m
+      OLLAMA_MAX_LOADED_MODELS: "2"
+    # 首次启动后需执行：docker compose exec ollama ollama pull qwen2.5:7b-instruct
+    #                    docker compose exec ollama ollama pull bge-m3
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1 || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    logging: *default-logging
+    networks: [aisi-net]
+
+  tei-embed:
+    image: ghcr.io/huggingface/text-embeddings-inference:1.6
+    profiles: ["rerank", "local-llm", "full"]
+    restart: unless-stopped
+    command: ["--model-id", "BAAI/bge-m3", "--port", "80", "--max-client-batch-size", "64", "--auto-truncate"]
+    volumes:
+      - tei_models:/data
+    environment:
+      HUGGINGFACE_HUB_CACHE: /data
+      HF_TOKEN: ${HF_TOKEN:-}
+    ports: ["${TEI_EMBED_PORT:-8082}:80"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:80/health || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 90s
+    logging: *default-logging
+    networks: [aisi-net]
+
+  tei-rerank:
+    image: ghcr.io/huggingface/text-embeddings-inference:1.6
+    profiles: ["rerank", "local-llm", "full"]
+    restart: unless-stopped
+    command: ["--model-id", "BAAI/bge-reranker-v2-m3", "--port", "80", "--max-client-batch-size", "32", "--auto-truncate"]
+    volumes:
+      - tei_models:/data
+    environment:
+      HUGGINGFACE_HUB_CACHE: /data
+      HF_TOKEN: ${HF_TOKEN:-}
+    ports: ["${TEI_RERANK_PORT:-8083}:80"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:80/health || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 90s
+    logging: *default-logging
+    networks: [aisi-net]
+
+  minio:
+    image: minio/minio:RELEASE.2025-01-20T14-49-07Z
+    profiles: ["dev", "full"]
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_USER:-aisi}
+      MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD:-aisi_minio_pw}
+    volumes:
+      - minio_data:/data
+    ports: ["${MINIO_PORT:-9000}:9000", "${MINIO_CONSOLE_PORT:-9001}:9001"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:9000/minio/health/live || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    logging: *default-logging
+    networks: [aisi-net]
+
+  # ─────────────────────────── 应用面 ───────────────────────────
+
+  api:
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+      args:
+        PYTHON_VERSION: "3.11"
+    image: ${REGISTRY:-ghcr.io/your-org}/aisi-api:${TAG:-dev}
+    restart: unless-stopped
+    environment:
+      <<: [*env-common, *env-datastores, *env-models, *env-agent]
+      SERVICE_NAME: api
+      AGENT_BASE_URL: http://agent:8081
+      JWT_PUBLIC_KEY_FILE: /run/secrets/jwt_public_key
+      RATE_LIMIT_QA_PER_MIN: "10"
+      RATE_LIMIT_SEARCH_PER_MIN: "120"
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8501,http://localhost:3000}
+    ports: ["${API_PORT:-8080}:8080"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    secrets: [jwt_public_key]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8080/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    logging: *default-logging
+    networks: [aisi-net]
+
+  agent:
+    build:
+      context: .
+      dockerfile: services/agent/Dockerfile
+      args:
+        PYTHON_VERSION: "3.11"
+    image: ${REGISTRY:-ghcr.io/your-org}/aisi-agent:${TAG:-dev}
+    restart: unless-stopped
+    environment:
+      <<: [*env-common, *env-datastores, *env-models, *env-agent]
+      SERVICE_NAME: agent
+      AGENT_PORT: "8081"
+    ports: ["${AGENT_PORT:-8081}:8081"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      qdrant: { condition: service_started }
+      elasticsearch: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8081/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+    # 长连接（SSE）较多：给足文件描述符
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    logging: *default-logging
+    networks: [aisi-net]
+
+  worker:
+    build:
+      context: .
+      dockerfile: services/worker/Dockerfile
+      args:
+        PYTHON_VERSION: "3.11"
+    image: ${REGISTRY:-ghcr.io/your-org}/aisi-worker:${TAG:-dev}
+    restart: unless-stopped
+    environment:
+      <<: [*env-common, *env-datastores, *env-models, *env-agent]
+      SERVICE_NAME: worker
+      CELERY_QUEUES: collect,enrich,index,maintenance,notify
+      CELERY_CONCURRENCY: ${CELERY_CONCURRENCY:-8}
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+      SCRAPY_SETTINGS_MODULE: aisi_worker.scrapy_project.settings
+      STORAGE_BACKEND: ${STORAGE_BACKEND:-local}     # local | minio
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_USER:-aisi}
+      MINIO_SECRET_KEY: ${MINIO_PASSWORD:-aisi_minio_pw}
+    volumes:
+      - raw_archive:/var/lib/aisi/raw
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    command: >
+      celery -A aisi_worker.celery_app:app worker
+      -Q collect,enrich,index,maintenance,notify
+      -l ${LOG_LEVEL:-INFO} -c ${CELERY_CONCURRENCY:-8}
+      --max-tasks-per-child=200 --prefetch-multiplier=1
+    # Playwright 需要额外共享内存，否则 Chromium 崩溃
+    shm_size: "1gb"
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A aisi_worker.celery_app:app inspect ping -d celery@$$HOSTNAME || exit 1"]
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 60s
+    logging: *default-logging
+    networks: [aisi-net]
+
+  beat:
+    image: ${REGISTRY:-ghcr.io/your-org}/aisi-worker:${TAG:-dev}
+    restart: unless-stopped
+    environment:
+      <<: [*env-common, *env-datastores, *env-models, *env-agent]
+      SERVICE_NAME: beat
+      APSCHEDULER_ENABLED: "true"
+    depends_on:
+      redis: { condition: service_healthy }
+      worker: { condition: service_started }
+    command: >
+      celery -A aisi_worker.celery_app:app beat
+      -l ${LOG_LEVEL:-INFO} --schedule /var/lib/aisi/celerybeat/celerybeat-schedule
+    volumes:
+      - beat_state:/var/lib/aisi/celerybeat
+    # 注意：beat 是单点，禁止 scale > 1（redis 锁兜底，见 schedules.py）
+    deploy:
+      replicas: 1
+    logging: *default-logging
+    networks: [aisi-net]
+
+  migrate:
+    image: ${REGISTRY:-ghcr.io/your-org}/aisi-api:${TAG:-dev}
+    profiles: ["tools", "full"]
+    environment:
+      <<: [*env-common, *env-datastores]
+    depends_on:
+      postgres: { condition: service_healthy }
+    command: ["sh", "-c", "alembic upgrade head && python -m aisi_api.cli init-infra"]
+    restart: "no"
+    networks: [aisi-net]
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    image: ${REGISTRY:-ghcr.io/your-org}/aisi-web:${TAG:-dev}
+    profiles: ["dev", "full"]
+    restart: unless-stopped
+    environment:
+      <<: [*env-common]
+      API_BASE_URL: http://api:8080
+      STREAMLIT_SERVER_PORT: "8501"
+      STREAMLIT_SERVER_ADDRESS: "0.0.0.0"
+      STREAMLIT_SERVER_ENABLE_CORS: "false"
+      STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
+    ports: ["${WEB_PORT:-8501}:8501"]
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8501/_stcore/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    logging: *default-logging
+    networks: [aisi-net]
+
+  flower:
+    image: mher/flower:2.0.1
+    profiles: ["dev", "full"]
+    restart: unless-stopped
+    environment:
+      CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:-aisi_redis_pw}@redis:6379/1
+      FLOWER_UNAUTHENTICATED_API: "false"
+      FLOWER_BASIC_AUTH: ${FLOWER_AUTH:-admin:aisi_flower_pw}
+    ports: ["${FLOWER_PORT:-5555}:5555"]
+    depends_on:
+      redis: { condition: service_healthy }
+    command: ["celery", "--broker=redis://:${REDIS_PASSWORD:-aisi_redis_pw}@redis:6379/1", "flower", "--port=5555"]
+    logging: *default-logging
+    networks: [aisi-net]
+
+  # ─────────────────────────── 可观测性 ───────────────────────────
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    profiles: ["observability", "full"]
+    restart: unless-stopped
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prom_data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --web.enable-lifecycle
+    ports: ["${PROMETHEUS_PORT:-9090}:9090"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:9090/-/healthy >/dev/null || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+    logging: *default-logging
+    networks: [aisi-net]
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    profiles: ["observability", "full"]
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-aisi_grafana_pw}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_INSTALL_PLUGINS: ""
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["${GRAFANA_PORT:-3000}:3000"]
+    depends_on:
+      prometheus: { condition: service_started }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/health >/dev/null || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 10
+    logging: *default-logging
+    networks: [aisi-net]
+
+  # 反向代理：为 SSE 关闭缓冲、统一入口（生产必开，本地可选）
+  gateway:
+    image: nginx:1.27-alpine
+    profiles: ["gateway", "full"]
+    restart: unless-stopped
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports: ["${GATEWAY_PORT:-80}:80"]
+    depends_on:
+      api: { condition: service_started }
+      web: { condition: service_started }
+    logging: *default-logging
+    networks: [aisi-net]
+
+# ─────────────────────────── 编排收尾 ───────────────────────────
+
+networks:
+  aisi-net:
+    driver: bridge
+
+volumes:
+  pg_data:
+  redis_data:
+  qdrant_data:
+  qdrant_snapshots:
+  es_data:
+  neo4j_data:
+  neo4j_logs:
+  ollama_data:
+  tei_models:
+  minio_data:
+  raw_archive:
+  beat_state:
+  prom_data:
+  grafana_data:
+
+secrets:
+  jwt_public_key:
+    file: ./secrets/jwt_public_key.pem     # 由 scripts/gen_secrets.sh 生成；CI 用 GH secret 注入
